@@ -98,6 +98,11 @@ fn shade(position: vec2<f32>, size: vec2<f32>, time: f32, u: array<vec4<f32>, 20
     prepare: None,
 };
 
+/// Whether `SyncedLines` uses the GPU shader layer. On Linux, render directly
+/// without `AnimatedLayer` so lyrics remain visible while preserving layout,
+/// scrolling, highlighting, and click-to-seek.
+const SHADED_LYRICS: bool = SHADED && !cfg!(target_os = "linux");
+
 /// A line to come, and one already sung: quieter than the sung line, the
 /// past the quieter of the two.
 const UPCOMING: f32 = 0.5;
@@ -360,7 +365,7 @@ impl RenderOnce for SyncedLines {
             let on_line = self.on_line.clone();
             // Drawn whole for the program to set its opacity; without
             // shaders, in the colour its place gives it.
-            let color = if SHADED || active == Some(ix) {
+            let color = if SHADED_LYRICS || active == Some(ix) {
                 p.strong.hsla()
             } else {
                 p.muted.hsla()
@@ -398,7 +403,7 @@ impl RenderOnce for SyncedLines {
                         } else if hover.get() == Some(item(ix)) {
                             hover.set(None);
                         }
-                        if SHADED {
+                        if SHADED_LYRICS {
                             lift(
                                 &lifted,
                                 &lifted_at,
@@ -408,10 +413,14 @@ impl RenderOnce for SyncedLines {
                             );
                         }
                     })
-                    .when(!SHADED, |d| d.hover(|s| s.text_color(p.strong.hsla())))
+                    .when(!SHADED_LYRICS, |d| d.hover(|s| s.text_color(p.strong.hsla())))
                     .when_some(on_line, |d, f| {
                         d.on_click(move |e, window, cx| {
-                            let offset = px(glide.at(1, Animated::now()) / window.scale_factor());
+                            let offset = if SHADED_LYRICS {
+                                px(glide.at(1, Animated::now()) / window.scale_factor())
+                            } else {
+                                Pixels::ZERO
+                            };
                             let line = (offset != Pixels::ZERO)
                                 .then(|| e.position().y - offset)
                                 .and_then(|y| {
@@ -444,7 +453,7 @@ impl RenderOnce for SyncedLines {
             .relative()
             .size_full()
             .map(|d| {
-                if SHADED {
+                if SHADED_LYRICS {
                     let sung = active.map(item);
                     let before = before.filter(|line| *line < count).map(item);
                     let band = f32::from(band);

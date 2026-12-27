@@ -917,9 +917,10 @@ impl App {
                         )
                         .ok()
                         .flatten()?;
-                        koan_core::lyrics::fetch_lyrics(
+                        koan_core::lyrics::fetch_lyrics_with_path(
                             &db.conn,
                             track_id,
+                            Some(track_path.as_path()),
                             &artist,
                             &title,
                             &album,

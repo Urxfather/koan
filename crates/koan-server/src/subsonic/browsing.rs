@@ -542,9 +542,17 @@ pub(super) async fn get_lyrics_by_song_id(
             let track = queries::get_track_row(&db.conn, track_id)
                 .map_err(|e| SubsonicError::internal(e.to_string()))?
                 .ok_or_else(|| SubsonicError::not_found("Song"))?;
-            let cached = queries::get_cached_lyrics(&db.conn, track_id)
-                .map_err(|e| SubsonicError::internal(e.to_string()))?;
-            let entries = cached.map(|c| structured_lyrics(&track, &c.content, c.synced));
+            let local = track
+                .path
+                .as_deref()
+                .and_then(|p| koan_core::lyrics::read_local_lyrics(std::path::Path::new(p)));
+            let entries = if let Some(l) = local {
+                Some(structured_lyrics(&track, &l.content, l.synced))
+            } else {
+                queries::get_cached_lyrics(&db.conn, track_id)
+                    .map_err(|e| SubsonicError::internal(e.to_string()))?
+                    .map(|c| structured_lyrics(&track, &c.content, c.synced))
+            };
             Ok(b.child(XmlNode::new(Tag::LyricsList).list(Tag::StructuredLyrics, entries)))
         })
     })
@@ -1227,6 +1235,38 @@ mod tests {
         assert_eq!(
             entry["line"],
             serde_json::json!([{"value": "One"}, {"value": "Two"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn test_lyrics_by_song_id_prefers_local_sidecar_over_cache() {
+        let (state, dir) = test_state();
+        seed_data(&state);
+        let db = Database::open(state.pool.path()).unwrap();
+        let track = queries::all_tracks(&db.conn).unwrap().into_iter().next().unwrap();
+        let audio = dir.path().join("local_song.flac");
+        let lrc = dir.path().join("local_song.lrc");
+        std::fs::write(&audio, b"").unwrap();
+        std::fs::write(&lrc, "[00:04.25]Local sidecar line\n").unwrap();
+        db.conn
+            .execute(
+                "UPDATE tracks SET path = ?1 WHERE id = ?2",
+                rusqlite::params![audio.to_string_lossy().as_ref(), track.id],
+            )
+            .unwrap();
+        queries::cache_lyrics(&db.conn, track.id, "lrclib", true, "[00:01.00]Old cache").unwrap();
+
+        let uri = format!(
+            "/rest/getLyricsBySongId?{}&id={}",
+            auth_query("f=json"),
+            track.id
+        );
+        let r = json_of(build_test_router(state), &uri).await;
+        let entry = &r["lyricsList"]["structuredLyrics"][0];
+        assert_eq!(entry["synced"], true);
+        assert_eq!(
+            entry["line"],
+            serde_json::json!([{"start": 4250, "value": "Local sidecar line"}])
         );
     }
 }

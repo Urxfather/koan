@@ -2180,11 +2180,17 @@ impl KoanEngine {
         offload::offload(move || koan_core::helpers::remote_problem(&Config::cached())).await
     }
 
-    /// Cached lyrics only — this never hits the network, so it is safe to call
-    /// from a view body's task without stalling on LRCLIB.
+    /// Local embedded/sidecar lyrics or cached lyrics — never hits the network,
+    /// so it is safe to call from a view body's task without stalling on LRCLIB.
     pub async fn lyrics(self: Arc<Self>, track_id: i64) -> Result<Option<Lyrics>, KoanError> {
         offload::offload(move || {
             let db = self.db()?;
+            if let Some(row) = queries::get_track_row(&db.conn, track_id).map_err(db_err)?
+                && let Some(path) = row.path.as_deref()
+                && let Some(local) = koan_core::lyrics::read_local_lyrics(Path::new(path))
+            {
+                return Ok(Some(local.into()));
+            }
             Ok(queries::get_cached_lyrics(&db.conn, track_id)
                 .map_err(db_err)?
                 .map(|cached| koan_core::lyrics::Lyrics::from(cached).into()))
@@ -2192,8 +2198,7 @@ impl KoanEngine {
         .await
     }
 
-    /// Cache, then LRCLIB. Hits the network on a miss; `lyrics()` answers from
-    /// the cache alone and returns without one.
+    /// Local embedded/sidecar lyrics first, then cache, then LRCLIB.
     pub async fn fetch_lyrics(self: Arc<Self>, track_id: i64) -> Result<Option<Lyrics>, KoanError> {
         use koan_core::lyrics::{self, CacheLookup};
         offload::offload(move || {
@@ -2203,6 +2208,11 @@ impl KoanEngine {
                 let Some(row) = queries::get_track_row(&db.conn, track_id).map_err(db_err)? else {
                     return Ok(None);
                 };
+                if let Some(path) = row.path.as_deref()
+                    && let Some(local) = lyrics::read_local_lyrics(Path::new(path))
+                {
+                    return Ok(Some(local.into()));
+                }
                 match lyrics::look_up_cached(&db.conn, track_id) {
                     Ok(CacheLookup::Fresh(l)) => return Ok(Some(l.into())),
                     Ok(CacheLookup::Stale(cached)) => (row, cached),

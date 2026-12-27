@@ -558,13 +558,12 @@ impl QueryRoot {
         use koan_core::lyrics::{self, CacheLookup};
 
         let track_id = super::row_id(ctx, UidKind::Track, &track_id).await?;
-        let (track, lookup) = with_db(ctx, move |db| {
-            let track = queries::get_track_row(&db.conn, track_id)
+        let track = with_db(ctx, move |db| {
+            queries::get_track_row(&db.conn, track_id)
                 .map_err(|e| super::internal_error("db", e))?
                 .ok_or_else(|| {
                     async_graphql::Error::new(format!("track {} not found", track_id))
-                })?;
-            Ok((track, lyrics::look_up_cached(&db.conn, track_id)))
+                })
         })
         .await?;
         let found = |lyrics: lyrics::Lyrics| {
@@ -574,6 +573,13 @@ impl QueryRoot {
                 source: lyrics.source.map(|s| s.credit().into()),
             })
         };
+        if let Some(path) = track.path.clone()
+            && let Some(local) =
+                blocking(move || Ok(lyrics::read_local_lyrics(std::path::Path::new(&path)))).await?
+        {
+            return Ok(found(local));
+        }
+        let lookup = with_db(ctx, move |db| Ok(lyrics::look_up_cached(&db.conn, track_id))).await?;
         let cached = match lookup {
             Ok(CacheLookup::Fresh(lyrics)) => return Ok(found(lyrics)),
             Ok(CacheLookup::Stale(cached)) => cached,
